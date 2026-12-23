@@ -1878,6 +1878,10 @@ ngx_stream_upsync_etcd_parse_json(void *data)
         }
         temp0 = NULL;
 
+        if (upstream_conf == NULL) {
+            continue;
+        }
+
         /* default value, server attribute */
         upstream_conf->weight = 1;
         upstream_conf->max_fails = 2;
