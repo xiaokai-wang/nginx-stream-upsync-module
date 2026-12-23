@@ -1294,6 +1294,13 @@ ngx_stream_upsync_consul_parse_json(void *data)
             }
 
             p = (u_char *)ngx_strrchr(temp1->valuestring, '/');
+            if (ngx_strlen(p + 1) >= NGX_SOCKADDRLEN) {
+                ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
+                              "upsync_parse_json: key too long");
+                cJSON_Delete(root);
+                return NGX_ERROR;
+            }
+
             upstream_conf = ngx_array_push(&ctx->upstream_conf);
             ngx_memzero(upstream_conf, sizeof(*upstream_conf));
             ngx_sprintf(upstream_conf->sockaddr, "%*s", ngx_strlen(p + 1), p + 1);
@@ -1309,6 +1316,13 @@ ngx_stream_upsync_consul_parse_json(void *data)
 
             src.data = (u_char *)temp1->valuestring;
             src.len = ngx_strlen(temp1->valuestring);
+
+            if (ngx_base64_decoded_length(src.len) >= 1024) {
+                ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
+                              "upsync_parse_json: value too long");
+                cJSON_Delete(root);
+                return NGX_ERROR;
+            }
 
             if (dst.data == NULL) {
                 dst.data = ngx_pcalloc(ctx->pool, 1024);
@@ -1851,6 +1865,13 @@ ngx_stream_upsync_etcd_parse_json(void *data)
             }
 
             p = (u_char *)ngx_strrchr(temp0->valuestring, '/');
+            if (ngx_strlen(p + 1) >= NGX_SOCKADDRLEN) {
+                ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
+                              "upsync_parse_json: key too long");
+                cJSON_Delete(root);
+                return NGX_ERROR;
+            }
+
             upstream_conf = ngx_array_push(&ctx->upstream_conf);
             ngx_memzero(upstream_conf, sizeof(*upstream_conf));
             ngx_sprintf(upstream_conf->sockaddr, "%*s", ngx_strlen(p + 1), p + 1);
@@ -3415,7 +3436,7 @@ ngx_stream_http_status(http_parser *p, const char *buf, size_t len)
         return NGX_ERROR;
     }
 
-    ngx_memcpy(state.status, buf, len);
+    ngx_memcpy(state.status, buf, ngx_min(len, sizeof(state.status)));
 
     return 0;
 }
@@ -3431,6 +3452,12 @@ ngx_stream_http_header_field_cb(http_parser *p, const char *buf, size_t len)
     }
 
     if (state.last_header != FIELD) {
+        if (state.num_headers >= NGX_MAX_HEADERS) {
+            ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
+                          "ngx_stream_http_header_field_cb: too many headers");
+            return NGX_ERROR;
+        }
+
         state.num_headers++;
     }
 
@@ -3451,6 +3478,10 @@ ngx_stream_http_header_value_cb(http_parser *p, const char *buf, size_t len)
     if (p != parser) {
         ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
                       "ngx_stream_http_header_field_cb: parser argument is wrong");
+        return NGX_ERROR;
+    }
+
+    if (state.num_headers == 0) {
         return NGX_ERROR;
     }
 
@@ -3475,6 +3506,12 @@ ngx_stream_http_body(http_parser *p, const char *buf, size_t len)
     if (p != parser) {
         ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
                       "ngx_stream_http_body: parser argument is wrong");
+        return NGX_ERROR;
+    }
+
+    if (len >= sizeof(state.http_body) - 1) {
+        ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
+                      "ngx_stream_http_body: body too large");
         return NGX_ERROR;
     }
 
