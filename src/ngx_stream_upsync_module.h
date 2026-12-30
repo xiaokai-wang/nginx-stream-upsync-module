@@ -69,6 +69,15 @@ typedef struct {
 
 
 typedef struct {
+    /*
+     * Keep this layout in step with nginx's own
+     * ngx_stream_upstream_hash_srv_conf_t.  nginx 1.27.3 added the leading
+     * "config" field, gated on NGX_STREAM_UPSTREAM_ZONE; without it hcf->points
+     * is read at the wrong offset and hash_ketama corrupts memory / crashes.
+     */
+#if (nginx_version >= 1027003 && NGX_STREAM_UPSTREAM_ZONE)
+    ngx_uint_t                            config;
+#endif
     ngx_stream_complex_value_t            key;
     ngx_stream_upstream_chash_points_t   *points;
 } ngx_stream_upstream_hash_srv_conf_t;

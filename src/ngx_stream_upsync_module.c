@@ -870,6 +870,14 @@ ngx_stream_upsync_add_peers(ngx_cycle_t *cycle,
 
             peer->socklen = server->addrs->socklen;
             peer->name.len = server->addrs->name.len;
+
+            /*
+             * hash_ketama (chash) hashes by peer->server; set it to the address
+             * name so each server gets distinct points instead of all hashing
+             * under an empty name.
+             */
+            peer->server = peer->name;
+
             peer->max_fails = server->max_fails;
             peer->fail_timeout = server->fail_timeout;
             peer->down = server->down;
@@ -1241,6 +1249,14 @@ ngx_stream_upsync_replace_peers(ngx_cycle_t *cycle,
 
             peer->socklen = server->addrs->socklen;
             peer->name.len = server->addrs->name.len;
+
+            /*
+             * hash_ketama (chash) hashes by peer->server; set it to the address
+             * name so each server gets distinct points instead of all hashing
+             * under an empty name.
+             */
+            peer->server = peer->name;
+
             peer->max_fails = server->max_fails;
             peer->fail_timeout = server->fail_timeout;
             peer->down = server->down;
