@@ -206,6 +206,8 @@ static void ngx_stream_upsync_diff_filter(ngx_cycle_t *cycle,
     ngx_uint_t *diff);
 static ngx_int_t ngx_stream_upsync_check_total_weight(
     ngx_stream_upsync_server_t *upsync_server);
+static ngx_int_t ngx_stream_upsync_check_added_weight(
+    ngx_stream_upsync_server_t *upsync_server);
 
 static void ngx_stream_upsync_event_init(ngx_stream_upstream_rr_peer_t *peer, 
     ngx_stream_upsync_server_t *upsync_server);
@@ -650,12 +652,13 @@ ngx_stream_upsync_set_conf_dump(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 
 
 /*
- * Reject a reply whose server weights would push total_weight past
- * NGX_MAX_INT32_VALUE.  Each weight is already capped per-entry, but on a 32-bit
- * build their sum can still wrap ngx_uint_t to 0 (division by zero in the hash
- * balancer) or go negative in the "%d" of the dump file.  add_peers() adds the
- * new peers before del_peers() removes the old, so the list briefly holds both;
- * guard the current total plus the whole reply, which bounds that transient peak.
+ * First weight guard, run before ngx_stream_upsync_diff_filter() changes
+ * anything: the reply's own weights must total no more than NGX_MAX_INT32_VALUE.
+ * Each weight is capped per-entry, but total_weight is an ngx_uint_t, so on a
+ * 32-bit build an unbounded sum can wrap to 0 (division by zero in the hash
+ * balancer) or go negative in the "%d" of the dump file.  This also covers a
+ * reply that only raises the weight of an existing server, which diff_filter
+ * applies in place.
  */
 static ngx_int_t
 ngx_stream_upsync_check_total_weight(ngx_stream_upsync_server_t *upsync_server)
@@ -663,8 +666,6 @@ ngx_stream_upsync_check_total_weight(ngx_stream_upsync_server_t *upsync_server)
     ngx_uint_t                       i, w, sum = 0;
     ngx_stream_upsync_ctx_t         *ctx;
     ngx_stream_upsync_conf_t        *upstream_conf;
-    ngx_stream_upstream_rr_peers_t  *peers;
-    ngx_stream_upstream_srv_conf_t  *uscf;
 
     ctx = &upsync_server->ctx;
 
@@ -686,17 +687,53 @@ ngx_stream_upsync_check_total_weight(ngx_stream_upsync_server_t *upsync_server)
         sum += w;
     }
 
-    uscf = upsync_server->uscf;
-    if (uscf->peer.data != NULL) {
-        peers = (ngx_stream_upstream_rr_peers_t *) uscf->peer.data;
+    return NGX_OK;
+}
 
-        if (peers->total_weight > (ngx_uint_t) NGX_MAX_INT32_VALUE - sum) {
-            ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
-                          "upsync_process: reply weights plus current total "
-                          "too large, ignoring the reply for \"%V\"",
-                          &upsync_server->uscf->host);
-            return NGX_ERROR;
+
+/*
+ * Second weight guard, run after diff_filter has filled ctx->add_upstream:
+ * add_peers() adds the new servers before del_peers() removes the old, so
+ * total_weight briefly holds the current total plus the new servers.  Refuse
+ * only if that would wrap ngx_uint_t (which zeros total_weight -> divide by
+ * zero).  Only the new servers are counted; a server already in the list is
+ * already in total_weight, so counting it again would reject ordinary re-lists.
+ */
+static ngx_int_t
+ngx_stream_upsync_check_added_weight(ngx_stream_upsync_server_t *upsync_server)
+{
+    ngx_uint_t                       i, w, added = 0;
+    ngx_stream_upsync_ctx_t         *ctx;
+    ngx_stream_upsync_conf_t        *add_upstream;
+    ngx_stream_upstream_rr_peers_t  *peers;
+    ngx_stream_upstream_srv_conf_t  *uscf;
+
+    uscf = upsync_server->uscf;
+    if (uscf->peer.data == NULL) {
+        return NGX_OK;
+    }
+    peers = (ngx_stream_upstream_rr_peers_t *) uscf->peer.data;
+
+    ctx = &upsync_server->ctx;
+
+    /* each weight <= INT32_MAX and the added servers are a subset of a reply
+       already capped at INT32_MAX, so this sum cannot overflow */
+    for (i = 0; i < ctx->add_upstream.nelts; i++) {
+        add_upstream = (ngx_stream_upsync_conf_t *) ctx->add_upstream.elts + i;
+
+        w = (add_upstream->weight > 0) ? (ngx_uint_t) add_upstream->weight : 0;
+        if (w > (ngx_uint_t) NGX_MAX_INT32_VALUE) {
+            w = (ngx_uint_t) NGX_MAX_INT32_VALUE;
         }
+        added += w;
+    }
+
+    if (peers->total_weight > (ngx_uint_t) -1 - added) {
+        ngx_log_error(NGX_LOG_ERR, ngx_cycle->log, 0,
+                      "upsync_process: added weights would overflow the total, "
+                      "ignoring the reply for \"%V\"",
+                      &upsync_server->uscf->host);
+        return NGX_ERROR;
     }
 
     return NGX_OK;
@@ -737,6 +774,10 @@ ngx_stream_upsync_process(ngx_stream_upsync_server_t *upsync_server)
     }
 
     ngx_stream_upsync_diff_filter((ngx_cycle_t *)ngx_cycle, upsync_server, &diff);
+
+    if (ngx_stream_upsync_check_added_weight(upsync_server) != NGX_OK) {
+        return;
+    }
 
     if (ctx->add_upstream.nelts > 0) {
 
